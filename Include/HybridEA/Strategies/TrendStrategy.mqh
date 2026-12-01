@@ -53,14 +53,37 @@ public:
       if(!m_initialized)
          return false;
 
-      // Only operate when M15 has a confirmed trend.
-      if(market.condition != MARKET_CONDITION_TREND)
+      if(market.condition != MARKET_CONDITION_TREND &&
+         market.condition != MARKET_CONDITION_TRANSITION)
          return false;
 
-      if(market.direction == MARKET_DIRECTION_NONE)
-         return false;
+      ENUM_MARKET_DIRECTION dir = market.direction;
 
-      // Read the last two closed M1 candles (static array is non-series by default).
+      // In TRANSITION, follow short-term M15 trend direction only when it does
+      // not fight an established macro EMA50/EMA200 stack.
+      if(dir == MARKET_DIRECTION_NONE)
+      {
+         if(market.trend.direction == TREND_BULLISH)
+            dir = MARKET_DIRECTION_BULLISH;
+         else if(market.trend.direction == TREND_BEARISH)
+            dir = MARKET_DIRECTION_BEARISH;
+         else
+            return false;
+
+         if(market.ema50 > 0.0 && market.ema200 > 0.0)
+         {
+            if(dir == MARKET_DIRECTION_BEARISH &&
+               market.ema50 > market.ema200 &&
+               market.close_price > market.ema50)
+               return false;
+
+            if(dir == MARKET_DIRECTION_BULLISH &&
+               market.ema50 < market.ema200 &&
+               market.close_price < market.ema50)
+               return false;
+         }
+      }
+
       MqlRates rates[2];
 
       int copied = CopyRates(
@@ -74,64 +97,45 @@ public:
       if(copied != 2)
          return false;
 
-      // Physical order:
-      // rates[0] = older closed candle (shift 2)
-      // rates[1] = latest closed candle (shift 1)
-
+      // Physical order: rates[0] = shift 2, rates[1] = shift 1.
       MqlRates previous = rates[0];
       MqlRates current  = rates[1];
 
       if(previous.open <= 0 || current.open <= 0)
          return false;
 
-      bool bullish_engulfing = IsBullishEngulfing(
-         previous,
-         current
-      );
+      bool bullish_trigger =
+         IsBullishEngulfing(previous, current) ||
+         IsBullishPinBar(current) ||
+         IsBullishPullbackBreak(previous, current);
 
-      bool bearish_engulfing = IsBearishEngulfing(
-         previous,
-         current
-      );
+      bool bearish_trigger =
+         IsBearishEngulfing(previous, current) ||
+         IsBearishPinBar(current) ||
+         IsBearishPullbackBreak(previous, current);
 
-      // BUY: confirmed bullish M15 + bullish M1 engulfing.
-      if(
-         market.direction == MARKET_DIRECTION_BULLISH &&
-         market.trend.confirmation == TREND_CONFIRMED_BULLISH &&
-         bullish_engulfing
-      )
+      if(dir == MARKET_DIRECTION_BULLISH && bullish_trigger)
       {
          signal.valid           = true;
          signal.strategy_type   = STRATEGY_TREND;
          signal.direction       = DIRECTION_BUY;
          signal.signal_time     = current.time;
          signal.reference_price = current.close;
-         signal.confidence      = CalculateConfidence(
-            previous,
-            current
-         );
-         signal.reason = "Bullish M15 trend + M1 bullish engulfing";
+         signal.confidence      = CalculateConfidence(previous, current);
+         signal.reason          = "Bullish trend + M1 price action continuation";
 
          return true;
       }
 
-      // SELL: confirmed bearish M15 + bearish M1 engulfing.
-      if(
-         market.direction == MARKET_DIRECTION_BEARISH &&
-         market.trend.confirmation == TREND_CONFIRMED_BEARISH &&
-         bearish_engulfing
-      )
+      if(dir == MARKET_DIRECTION_BEARISH && bearish_trigger)
       {
          signal.valid           = true;
          signal.strategy_type   = STRATEGY_TREND;
          signal.direction       = DIRECTION_SELL;
          signal.signal_time     = current.time;
          signal.reference_price = current.close;
-         signal.confidence      = CalculateConfidence(
-            previous,
-            current
-         );
-         signal.reason = "Bearish M15 trend + M1 bearish engulfing";
+         signal.confidence      = CalculateConfidence(previous, current);
+         signal.reason          = "Bearish trend + M1 price action continuation";
 
          return true;
       }
@@ -150,22 +154,14 @@ private:
       const MqlRates &current
    )
    {
-      // Previous candle must be bearish.
       if(previous.close >= previous.open)
          return false;
 
-      // Current candle must be bullish.
       if(current.close <= current.open)
          return false;
 
-      // Current body must engulf previous body.
-      if(current.open > previous.close)
-         return false;
-
-      if(current.close < previous.open)
-         return false;
-
-      return true;
+      return (current.open <= previous.close &&
+              current.close >= previous.open);
    }
 
    bool IsBearishEngulfing(
@@ -173,22 +169,76 @@ private:
       const MqlRates &current
    )
    {
-      // Previous candle must be bullish.
       if(previous.close <= previous.open)
          return false;
 
-      // Current candle must be bearish.
       if(current.close >= current.open)
          return false;
 
-      // Current body must engulf previous body.
-      if(current.open < previous.close)
+      return (current.open >= previous.close &&
+              current.close <= previous.open);
+   }
+
+   bool IsBullishPinBar(const MqlRates &candle)
+   {
+      double body  = MathAbs(candle.close - candle.open);
+      double range = candle.high - candle.low;
+
+      if(range <= 0 || body <= 0)
          return false;
 
-      if(current.close > previous.open)
+      double lower_wick = MathMin(candle.open, candle.close) - candle.low;
+      double upper_wick = candle.high - MathMax(candle.open, candle.close);
+
+      return (lower_wick >= body * 1.8 &&
+              upper_wick <= body * 1.2 &&
+              candle.close > candle.low + range * 0.60);
+   }
+
+   bool IsBearishPinBar(const MqlRates &candle)
+   {
+      double body  = MathAbs(candle.close - candle.open);
+      double range = candle.high - candle.low;
+
+      if(range <= 0 || body <= 0)
          return false;
 
-      return true;
+      double upper_wick = candle.high - MathMax(candle.open, candle.close);
+      double lower_wick = MathMin(candle.open, candle.close) - candle.low;
+
+      return (upper_wick >= body * 1.8 &&
+              lower_wick <= body * 1.2 &&
+              candle.close < candle.low + range * 0.40);
+   }
+
+   bool IsBullishPullbackBreak(
+      const MqlRates &previous,
+      const MqlRates &current
+   )
+   {
+      // Red pullback candle followed by strong green candle breaking previous high.
+      if(previous.close >= previous.open)
+         return false;
+
+      if(current.close <= current.open)
+         return false;
+
+      return (current.close > previous.high);
+   }
+
+   bool IsBearishPullbackBreak(
+      const MqlRates &previous,
+      const MqlRates &current
+   )
+   {
+      // Green pullback candle followed by strong red candle breaking previous low.
+      if(previous.close <= previous.open)
+         return false;
+
+      if(current.close >= current.open)
+         return false;
+
+      return (current.close < previous.low);
    }
 
    double CalculateConfidence(
@@ -196,20 +246,13 @@ private:
       const MqlRates &current
    )
    {
-      double previous_body = MathAbs(
-         previous.close - previous.open
-      );
-
-      double current_body = MathAbs(
-         current.close - current.open
-      );
+      double previous_body = MathAbs(previous.close - previous.open);
+      double current_body  = MathAbs(current.close - current.open);
 
       if(previous_body <= 0)
-         return 60.0;
+         return 65.0;
 
-      double ratio = current_body / previous_body;
-
-      // Heuristic score, not a win probability.
+      double ratio      = current_body / previous_body;
       double confidence = 65.0 + MathMin(ratio, 2.0) * 10.0;
 
       return MathMin(confidence, 85.0);
