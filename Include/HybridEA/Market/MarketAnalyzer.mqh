@@ -172,16 +172,24 @@ public:
       snapshot.di_minus = current.di_minus;
       snapshot.atr      = current.atr;
 
-      // Trend analysis.
+      // 1. Analyze market structure first.
+      snapshot.structure_valid =
+         m_market_structure.Analyze(snapshot.structure);
+
+      // 2. Pass structure direction into trend detector.
+      ENUM_STRUCTURE_DIRECTION structure_direction =
+         STRUCTURE_NONE;
+
+      if(snapshot.structure_valid)
+         structure_direction = snapshot.structure.direction;
+
+      // 3. Analyze short-term trend and main trend confirmation.
       m_trend_detector.Analyze(
          current,
          previous,
+         structure_direction,
          snapshot.trend
       );
-
-      // Market structure analysis.
-      snapshot.structure_valid =
-         m_market_structure.Analyze(snapshot.structure);
 
       // Volatility analysis.
       snapshot.volatility_valid =
@@ -219,20 +227,22 @@ private:
       snapshot.condition = MARKET_CONDITION_TRANSITION;
       snapshot.direction = MARKET_DIRECTION_NONE;
 
+      // Weak ADX: sideway.
       if(snapshot.adx < m_adx_sideway_threshold)
       {
          snapshot.condition = MARKET_CONDITION_SIDEWAY;
          return;
       }
 
+      // Strong trend requires full confirmation.
       if(snapshot.adx >= m_adx_trend_threshold)
       {
-         if(snapshot.trend.direction == TREND_BULLISH)
+         if(snapshot.trend.confirmation == TREND_CONFIRMED_BULLISH)
          {
             snapshot.condition = MARKET_CONDITION_TREND;
             snapshot.direction = MARKET_DIRECTION_BULLISH;
          }
-         else if(snapshot.trend.direction == TREND_BEARISH)
+         else if(snapshot.trend.confirmation == TREND_CONFIRMED_BEARISH)
          {
             snapshot.condition = MARKET_CONDITION_TREND;
             snapshot.direction = MARKET_DIRECTION_BEARISH;
@@ -259,8 +269,15 @@ private:
       if(snapshot.volatility_valid)
          volatility_level = EnumToString(snapshot.volatility.level);
 
+      string short_term_direction =
+         EnumToString(snapshot.trend.direction);
+
+      string trend_confirmation =
+         EnumToString(snapshot.trend.confirmation);
+
       PrintFormat(
          "[MarketAnalyzer] %s | Condition=%s | Direction=%s | "
+         "ShortTerm=%s | TrendConfirmation=%s | "
          "Close=%.2f | SMA16=%.2f | EMA50=%.2f | EMA200=%.2f | "
          "ADX=%.2f | DI+=%.2f | DI-=%.2f | ATR=%.2f | "
          "TrendBull=%.1f | TrendBear=%.1f | Confidence=%.1f | "
@@ -270,6 +287,8 @@ private:
          TimeToString(snapshot.bar_time),
          EnumToString(snapshot.condition),
          EnumToString(snapshot.direction),
+         short_term_direction,
+         trend_confirmation,
          snapshot.close_price,
          snapshot.sma16,
          snapshot.ema50,

@@ -197,24 +197,40 @@ public:
          result.direction = STRUCTURE_NONE;
 
       double last_close = iClose(m_symbol, m_timeframe, 1);
+      double previous_close = iClose(m_symbol, m_timeframe, 2);
 
-      if(last_close <= 0)
+      if(last_close <= 0 || previous_close <= 0)
          return false;
 
-      result.bullish_bos =
+      // Detect a NEW bullish break.
+      // Previous candle must be at/below the pivot.
+      // Latest closed candle must close above the pivot.
+      bool bullish_break =
+         previous_close <= result.latest_high.price &&
          last_close > result.latest_high.price;
 
-      result.bearish_bos =
+      // Detect a NEW bearish break.
+      bool bearish_break =
+         previous_close >= result.latest_low.price &&
          last_close < result.latest_low.price;
 
-      // CHoCH is a break against the previously confirmed structure.
-      result.bullish_choch =
-         result.bullish_bos &&
-         m_previous_direction == STRUCTURE_BEARISH;
+      // Classify each break as either BOS or CHoCH.
+      // CHoCH = break against the previously confirmed structure.
+      if(bullish_break)
+      {
+         if(m_previous_direction == STRUCTURE_BEARISH)
+            result.bullish_choch = true;
+         else
+            result.bullish_bos = true;
+      }
 
-      result.bearish_choch =
-         result.bearish_bos &&
-         m_previous_direction == STRUCTURE_BULLISH;
+      if(bearish_break)
+      {
+         if(m_previous_direction == STRUCTURE_BULLISH)
+            result.bearish_choch = true;
+         else
+            result.bearish_bos = true;
+      }
 
       // Update remembered direction only when a clear structure exists.
       if(result.direction != STRUCTURE_NONE)
