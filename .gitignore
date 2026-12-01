@@ -3,6 +3,7 @@
 
 # Track repository configuration
 !/.gitignore
+!/README.md
 
 # Track HybridEA Expert source
 !/Experts/
