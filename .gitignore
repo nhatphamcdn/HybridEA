@@ -1,0 +1,36 @@
+# Ignore MetaTrader 5 built-in directories and generated files by default
+/*
+
+# Track repository configuration
+!/.gitignore
+
+# Track HybridEA Expert source
+!/Experts/
+/Experts/*
+!/Experts/HybridEA.mq5
+
+# Track HybridEA Include modules
+!/Include/
+/Include/*
+!/Include/HybridEA/
+
+# Track HybridEA Presets
+!/Presets/
+/Presets/*
+!/Presets/Conservative.set
+!/Presets/Balanced.set
+!/Presets/Aggressive.set
+
+# Track HybridEA Logs directory structure (ignore runtime logs)
+!/Files/
+/Files/*
+!/Files/HybridEA/
+/Files/HybridEA/*
+!/Files/HybridEA/Logs/
+/Files/HybridEA/Logs/*
+!/Files/HybridEA/Logs/.gitkeep
+
+# Ignore compiled binaries, logs, and OS metadata anywhere
+*.ex5
+*.log
+.DS_Store
