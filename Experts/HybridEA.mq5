@@ -8,6 +8,10 @@
 #include <HybridEA/Core/Logger.mqh>
 #include <HybridEA/Core/TradeContext.mqh>
 #include <HybridEA/Market/MarketAnalyzer.mqh>
+#include <HybridEA/Strategies/TrendStrategy.mqh>
+#include <HybridEA/Strategies/SidewayStrategy.mqh>
+#include <HybridEA/Strategies/StrategyEngine.mqh>
+#include <HybridEA/Strategies/StrategySignal.mqh>
 
 //==================================================
 // INPUT PARAMETERS
@@ -58,7 +62,12 @@ CLogger g_logger;
 CTradeContext g_context;
 
 CMarketAnalyzer g_market_analyzer;
+CStrategyEngine g_strategy_engine;
+
 SMarketSnapshot g_market_snapshot;
+bool g_market_snapshot_valid = false;
+
+datetime g_last_entry_bar_time = 0;
 
 //==================================================
 // CONFIGURATION
@@ -136,19 +145,43 @@ int OnInit()
       return INIT_FAILED;
    }
 
-   string analysis_symbol = (InpSymbol == "") ? _Symbol : InpSymbol;
+   string analysis_symbol = g_context.Symbol();
 
+   // Initialize Market Analyzer
    if(!g_market_analyzer.Init(
       analysis_symbol,
-      PERIOD_M15,
+      g_config.context_timeframe,
       25.0,
       20.0
    ))
    {
-      Print("[HybridEA] MarketAnalyzer initialization failed.");
+      g_logger.Error("MarketAnalyzer initialization failed.");
+
       g_state.SetState(EA_STATE_ERROR);
+
       return INIT_FAILED;
    }
+
+   // Initialize Strategy Engine
+   if(!g_strategy_engine.Init(
+      analysis_symbol,
+      g_config.entry_timeframe,
+      g_config.enable_trend,
+      g_config.enable_sideway
+   ))
+   {
+      g_logger.Error("StrategyEngine initialization failed.");
+
+      g_market_analyzer.Release();
+
+      g_state.SetState(EA_STATE_ERROR);
+
+      return INIT_FAILED;
+   }
+
+   // Reset cached market data
+   g_market_snapshot_valid = false;
+   g_last_entry_bar_time = 0;
 
    g_state.SetState(EA_STATE_READY);
 
@@ -176,6 +209,8 @@ int OnInit()
       DoubleToString(g_config.initial_lot, 2)
    );
 
+   g_logger.Info("MarketAnalyzer initialized.");
+   g_logger.Info("StrategyEngine initialized.");
    g_logger.Info("HybridEA initialized successfully.");
 
    return INIT_SUCCEEDED;
@@ -187,7 +222,11 @@ int OnInit()
 
 void OnDeinit(const int reason)
 {
+   g_strategy_engine.Reset();
    g_market_analyzer.Release();
+
+   g_market_snapshot_valid = false;
+   g_last_entry_bar_time = 0;
 
    g_logger.Info(
       "HybridEA deinitialized. Reason: " +
@@ -195,6 +234,104 @@ void OnDeinit(const int reason)
    );
 
    g_state.SetState(EA_STATE_INITIALIZING);
+}
+
+//==================================================
+// CHECK NEW ENTRY BAR
+//==================================================
+
+bool IsNewEntryBar()
+{
+   datetime current_bar_time = iTime(
+      g_context.Symbol(),
+      g_context.EntryTimeframe(),
+      0
+   );
+
+   if(current_bar_time <= 0)
+      return false;
+
+   if(current_bar_time == g_last_entry_bar_time)
+      return false;
+
+   g_last_entry_bar_time = current_bar_time;
+
+   return true;
+}
+
+//==================================================
+// PROCESS STRATEGY SIGNAL
+//==================================================
+
+void ProcessStrategySignal()
+{
+   if(!g_market_snapshot_valid)
+   {
+      g_logger.Debug(
+         "Waiting for valid market snapshot."
+      );
+
+      return;
+   }
+
+   SStrategySignal signal;
+   signal.Reset();
+
+   if(!g_strategy_engine.Analyze(
+      g_market_snapshot,
+      signal
+   ))
+   {
+      g_logger.Debug(
+         "No strategy signal on current entry bar."
+      );
+
+      return;
+   }
+
+   string direction = EnumToString(signal.direction);
+   string strategy = EnumToString(signal.strategy_type);
+
+   g_logger.Info("========== STRATEGY SIGNAL ==========");
+
+   g_logger.Info(
+      "Strategy: " + strategy
+   );
+
+   g_logger.Info(
+      "Direction: " + direction
+   );
+
+   g_logger.Info(
+      "Reference Price: " +
+      DoubleToString(
+         signal.reference_price,
+         _Digits
+      )
+   );
+
+   g_logger.Info(
+      "Confidence: " +
+      DoubleToString(signal.confidence, 1)
+   );
+
+   g_logger.Info(
+      "Reason: " + signal.reason
+   );
+
+   g_logger.Info(
+      "Signal Time: " +
+      TimeToString(
+         signal.signal_time,
+         TIME_DATE | TIME_MINUTES
+      )
+   );
+
+   g_logger.Info("======================================");
+
+   // Phase 4:
+   // Only detect and log signals.
+   // No trade execution yet.
 }
 
 //==================================================
@@ -209,11 +346,23 @@ void OnTick()
    if(g_state.IsLocked())
       return;
 
+   // 1. Update M15 market snapshot when a new M15 bar appears.
    if(g_market_analyzer.Update(g_market_snapshot))
    {
-      // Phase 3: Market Intelligence.
-      // Chỉ phân tích, chưa giao dịch.
+      g_market_snapshot_valid = true;
+
+      g_logger.Debug(
+         "Market snapshot updated. Condition: " +
+         EnumToString(g_market_snapshot.condition)
+      );
    }
+
+   // 2. Process strategy only once per new M1 bar.
+   if(!IsNewEntryBar())
+      return;
+
+   // 3. Analyze strategy using the latest cached M15 snapshot.
+   ProcessStrategySignal();
 }
 
 //==================================================
