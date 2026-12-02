@@ -481,10 +481,53 @@ private:
       if(CopyRates(m_symbol, m_timeframe, 1, 1, rates) != 1)
          return false;
 
-      if(basket_direction == POSITION_TYPE_BUY)
-         return (rates[0].close > rates[0].open);
+      double range = rates[0].high - rates[0].low;
+      if(range <= 0.0)
+         return false;
 
-      return (rates[0].close < rates[0].open);
+      double body = MathAbs(rates[0].close - rates[0].open);
+
+      if(basket_direction == POSITION_TYPE_BUY)
+      {
+         double lower_wick = MathMin(rates[0].open, rates[0].close) - rates[0].low;
+         bool solid_bull   = (rates[0].close > rates[0].open && body >= range * 0.35);
+         bool pin_bull     = (lower_wick >= body * 1.4 && rates[0].close > rates[0].low + range * 0.55);
+         return (solid_bull || pin_bull);
+      }
+
+      double upper_wick = rates[0].high - MathMax(rates[0].open, rates[0].close);
+      bool solid_bear   = (rates[0].close < rates[0].open && body >= range * 0.35);
+      bool pin_bear     = (upper_wick >= body * 1.4 && rates[0].close < rates[0].low + range * 0.45);
+      return (solid_bear || pin_bear);
+   }
+
+   double NormalizeVolumeNearest(const double requested) const
+   {
+      double min_volume = SymbolInfoDouble(m_symbol, SYMBOL_VOLUME_MIN);
+      double max_volume = SymbolInfoDouble(m_symbol, SYMBOL_VOLUME_MAX);
+      double step       = SymbolInfoDouble(m_symbol, SYMBOL_VOLUME_STEP);
+
+      if(min_volume <= 0.0 || max_volume <= 0.0 || step <= 0.0)
+         return 0.0;
+
+      if(requested < min_volume * 0.5)
+         return 0.0;
+
+      double volume = MathMin(MathMax(requested, min_volume), max_volume);
+      volume = MathRound(volume / step) * step;
+
+      int digits = 8;
+      for(int d = 0; d <= 8; d++)
+      {
+         if(MathAbs(step - NormalizeDouble(step, d)) < 1e-8)
+         {
+            digits = d;
+            break;
+         }
+      }
+
+      volume = NormalizeDouble(volume, digits);
+      return (volume >= min_volume - 1e-8 && volume <= max_volume + 1e-8 ? volume : 0.0);
    }
 
    void ManageDCA(CPositionManager &positions,
@@ -509,8 +552,8 @@ private:
       if(!m_enable_dca || state.hedge_count > 0 || state.core_net >= 0.0)
          return;
 
-      // Do not pile unlimited counter-trend DCA legs into a confirmed opposite
-      // M15 MA stack; let opposite with-trend profits + Profit Pool prune this leg!
+      // Do not pile counter-trend DCA legs into a confirmed opposite M15 MA stack;
+      // let opposite with-trend profits + Profit Surplus prune this leg!
       if(market_valid &&
          market.sma16 > 0.0 && market.ema50 > 0.0 && market.ema200 > 0.0)
       {
@@ -534,6 +577,36 @@ private:
       if(m_max_dca_positions > 0 && state.dca_count >= m_max_dca_positions)
          return;
 
+      // Balance-proportional exposure safety (both single-basket AND total account lots):
+      // At $1,000: max 0.03 lot per underwater basket (0.01 entry + 0.02 Smart DCA #1)
+      // and max 0.04 lot total across BUY+SELL, scaling smoothly as Balance grows!
+      const double cur_bal = MathMax(0.0, AccountInfoDouble(ACCOUNT_BALANCE));
+      const int max_safe_core_legs =
+         MathMax(2, (int)MathFloor(cur_bal / 700.0) + 1);
+      if(state.core_count >= max_safe_core_legs)
+         return;
+
+      const double max_safe_basket_lots =
+         NormalizeVolume(MathMax(m_base_lot * 3.0, (cur_bal / 1000.0) * (m_base_lot * 3.0)));
+      const double max_safe_total_lots =
+         NormalizeVolume(MathMax(m_base_lot * 4.0, (cur_bal / 1000.0) * (m_base_lot * 4.5)));
+
+      double total_open_lots = 0.0;
+      for(int i = 0; i < positions.PositionsCount(); i++)
+      {
+         SPositionData p;
+         if(positions.GetPosition(i, p))
+            total_open_lots += p.volume;
+      }
+
+      const double remaining_lot_room =
+         MathMin(max_safe_basket_lots - state.core_lots,
+                 max_safe_total_lots - total_open_lots);
+      const double min_vol = SymbolInfoDouble(m_symbol, SYMBOL_VOLUME_MIN);
+
+      if(remaining_lot_room < min_vol - 1e-8)
+         return;
+
       datetime current_bar = iTime(m_symbol, m_timeframe, 0);
       if(current_bar <= 0)
          return;
@@ -546,7 +619,7 @@ private:
          current_bar == m_last_sell_dca_bar)
          return;
 
-      // Require last closed candle to confirm reversal direction (never catch falling knife!).
+      // Require confirmed reversal momentum on the last closed M1 candle.
       if(!HasReversalCandleConfirmation(basket_direction))
          return;
 
@@ -558,8 +631,6 @@ private:
       if(point <= 0.0)
          return;
 
-      // Relax watermark once per new M15 bar if only 1 stranded leg remains,
-      // preventing 1-minute churn after WinnerHarvest / SmartPruning!
       datetime m15_bar = iTime(m_symbol, PERIOD_M15, 0);
 
       double ref_anchor = state.extreme_anchor;
@@ -584,15 +655,16 @@ private:
             ref_anchor = MathMax(state.extreme_anchor, m_sell_dca_watermark);
       }
 
-      // Progressive + ATR-adaptive DCA step: tight on leg #1 for fast recovery,
-      // wider on deeper layers or high-ATR spikes so margin never bunches up!
+      // Structural + M15 ATR-adaptive DCA step:
+      // Enters cleanly at >= base step (750 pts) & >= 0.55x M15 ATR so 0.02 Smart DCA
+      // pulls breakeven within 33% bounce BEFORE the position reaches 1600-pt clear!
       double dynamic_step_pts =
-         (double)m_dca_step_points * (1.0 + 0.30 * MathMax(0, state.core_count - 1));
+         (double)m_dca_step_points * MathPow(1.50, MathMax(0, state.core_count - 1));
 
       if(market_valid && market.atr > 0.0)
       {
          double atr_pts = market.atr / point;
-         dynamic_step_pts = MathMax(dynamic_step_pts, atr_pts * 0.32);
+         dynamic_step_pts = MathMax(dynamic_step_pts, atr_pts * 0.55);
       }
 
       double distance = dynamic_step_pts * point;
@@ -613,9 +685,13 @@ private:
       if(!trigger)
          return;
 
-      double requested_lot =
-         MathMin(m_max_dca_lot,
-                 m_base_lot * MathPow(m_dca_lot_multiplier, state.dca_count));
+      // Smart Progressive DCA Lot Sizing (layer = dca_count + 1):
+      // With base=0.01 & mult=1.60 -> 0.02 -> 0.03 -> 0.04, pulling weighted
+      // breakeven within ~33% retracement while clamped to safe basket exposure!
+      int    layer   = state.dca_count + 1;
+      double raw_lot = m_base_lot * MathPow(m_dca_lot_multiplier, layer);
+      double target_lot = NormalizeVolumeNearest(MathMin(m_max_dca_lot, raw_lot));
+      double requested_lot = NormalizeVolume(MathMin(target_lot, remaining_lot_room));
 
       if(requested_lot <= 0.0)
          return;

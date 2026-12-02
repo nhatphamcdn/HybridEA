@@ -104,15 +104,30 @@ public:
       if(previous.open <= 0 || current.open <= 0)
          return false;
 
+      // Value-Pullback Filter: NEVER chase extended M1 spikes far away from M15 SMA16!
+      // In bullish trend, require a pullback into or below SMA16 (+0.15*ATR buffer);
+      // in bearish trend, require a rally into or above SMA16 (-0.15*ATR buffer).
+      double atr_buf = (market.atr > 0.0 ? market.atr * 0.15 : 0.0);
+
+      bool in_bull_pullback_zone =
+         (market.sma16 <= 0.0) ||
+         (current.low <= market.sma16 + atr_buf &&
+          (market.ema50 <= 0.0 || current.close >= market.ema50 - market.atr * 0.60));
+
+      bool in_bear_pullback_zone =
+         (market.sma16 <= 0.0) ||
+         (current.high >= market.sma16 - atr_buf &&
+          (market.ema50 <= 0.0 || current.close <= market.ema50 + market.atr * 0.60));
+
       bool bullish_trigger =
-         IsBullishEngulfing(previous, current) ||
-         IsBullishPinBar(current) ||
-         IsBullishPullbackBreak(previous, current);
+         in_bull_pullback_zone &&
+         (IsBullishEngulfing(previous, current) ||
+          IsBullishPinBar(current));
 
       bool bearish_trigger =
-         IsBearishEngulfing(previous, current) ||
-         IsBearishPinBar(current) ||
-         IsBearishPullbackBreak(previous, current);
+         in_bear_pullback_zone &&
+         (IsBearishEngulfing(previous, current) ||
+          IsBearishPinBar(current));
 
       if(dir == MARKET_DIRECTION_BULLISH && bullish_trigger)
       {
@@ -122,7 +137,7 @@ public:
          signal.signal_time     = current.time;
          signal.reference_price = current.close;
          signal.confidence      = CalculateConfidence(previous, current);
-         signal.reason          = "Bullish trend + M1 price action continuation";
+         signal.reason          = "Bullish trend + M15 SMA16 pullback reversal";
 
          return true;
       }
@@ -135,7 +150,7 @@ public:
          signal.signal_time     = current.time;
          signal.reference_price = current.close;
          signal.confidence      = CalculateConfidence(previous, current);
-         signal.reason          = "Bearish trend + M1 price action continuation";
+         signal.reason          = "Bearish trend + M15 SMA16 pullback reversal";
 
          return true;
       }

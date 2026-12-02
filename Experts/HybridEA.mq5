@@ -33,70 +33,79 @@ input ulong  InpMagicNumber     = 26120101;
 input int    InpDeviationPoints = 20;
 
 input group "=== TIMEFRAMES ==="
-input ENUM_TIMEFRAMES InpContextTF = PERIOD_M15;
-input ENUM_TIMEFRAMES InpEntryTF   = PERIOD_M1;
+input ENUM_TIMEFRAMES InpContextTF = PERIOD_H1;
+input ENUM_TIMEFRAMES InpEntryTF   = PERIOD_M15;
 
 input group "=== MONEY MANAGEMENT & LIMITS ==="
 input double InpInitialLot            = 0.01;
-input bool   InpUsePositionCaps       = false;
+input bool   InpUseDynamicLot         = true;
+input double InpRiskPerTradePct       = 2.5;
+input double InpMaxLotSize            = 2.00;
+input bool   InpUsePositionCaps       = true;
 input int    InpCapTrendPositions     = 0;
 input int    InpCapSidewayPositions   = 0;
 input int    InpCapRecoveryPositions  = 0;
 input int    InpCapHedgePositions     = 0;
-input int    InpCapTotalPositions     = 0;
+input int    InpCapTotalPositions     = 1;
 input bool   InpUseRiskLocks          = false;
 input double InpDailyLossCapPct       = 0.0;
 input double InpMaxEquityDDPct        = 0.0;
 
-input group "=== INITIAL SL / TP (OFF BY DEFAULT) ==="
-input bool   InpUseInitialStopLoss    = false;
-input int    InpSwingLookback         = 12;
-input int    InpMaxStopLossPoints     = 2500;
-input int    InpSLBufferPoints        = 10;
-input double InpRiskRewardRatio       = 1.0;
+input group "=== INITIAL SL / TP ==="
+input bool   InpUseInitialStopLoss    = true;
+input int    InpSwingLookback         = 8;
+input int    InpMaxStopLossPoints     = 3000;
+input int    InpSLBufferPoints        = 150;
+input double InpRiskRewardRatio       = 1.8;
 
 input group "=== STRATEGIES & ENTRY FLOW ==="
 input bool   InpEnableTrend           = true;
 input bool   InpEnableSideway         = true;
-input bool   InpTradeInTransition     = true;
-input bool   InpAllowBothDirections   = true;
-input int    InpBaseEntrySpacingPts   = 200;
-input bool   InpEnableDCA             = true;
+input bool   InpTradeInTransition     = false;
+input bool   InpAllowBothDirections   = false;
+input bool   InpUseH1TrendFilter      = true;
+input bool   InpUseSessionFilter      = true;
+input int    InpSessionStartHour      = 8;
+input int    InpSessionEndHour        = 20;
+input int    InpBaseEntrySpacingPts   = 250;
+input bool   InpEnableDCA             = false;
 input bool   InpUseHedgeShield        = false;
 
-input group "=== BASKET & PROFIT RUNNER ==="
-input bool   InpEnableBasketTP           = true;
-input double InpBasketTargetUSD          = 2.20;
+input group "=== BASKET, PROFIT RUNNER & BREAKEVEN EXIT ==="
+input bool   InpEnableBasketTP           = false;
+input double InpBasketTargetUSD          = 5.00;
 input bool   InpScaleTPByLots            = true;
 input double InpLotTPScaleFactor         = 0.50;
-input bool   InpEnableBasketTrailing     = true;
-input double InpRunnerStartUSD           = 1.60;
-input double InpRunnerGivebackUSD        = 0.55;
-input bool   InpEnableWinnerHarvest      = true;
+input bool   InpEnableBasketTrailing     = false;
+input double InpRunnerStartUSD           = 3.00;
+input double InpRunnerGivebackUSD        = 0.90;
+input bool   InpEnableRecoveryBE         = false;
+input double InpRecoveryBEProfitUSD      = 0.35;
+input bool   InpEnableWinnerHarvest      = false;
 input double InpHarvestTriggerUSD        = 1.80;
 input double InpHarvestGivebackUSD       = 0.50;
 input bool   InpUseBasketStopLoss        = false;
-input double InpBasketMaxLossMoney       = 20.00;
+input double InpBasketMaxLossMoney       = 150.00;
 input int    InpBasketBreakevenHours     = 0;
 input int    InpBasketMaxHoldHours       = 0;
 
-input group "=== ANTI-STARVATION SNIPER POOL & SMART PRUNING ==="
-input bool   InpEnableSmartPruning       = true;
-input bool   InpEnableCrossBasketPruning = true;
-input bool   InpEnableProfitPools        = true;
-input double InpFastPoolRatio            = 0.28;
+input group "=== CYCLE-PROFIT SMART PRUNING & BAD-POS CLEAR ==="
+input bool   InpEnableSmartPruning       = false;
+input bool   InpEnableCrossBasketPruning = false;
+input bool   InpEnableProfitPools        = false;
+input double InpFastPoolRatio            = 0.30;
 input int    InpFastPrunePts             = 500;
-input double InpSniperPoolRatio          = 0.24;
-input int    InpBadPosClearPts           = 1400;
-input double InpPoolWarChestUSD          = 15.00;
+input double InpSniperPoolRatio          = 0.30;
+input int    InpBadPosClearPts           = 1800;
+input double InpPoolWarChestUSD          = 20.00;
 input double InpPruningMinProfit         = 0.05;
 input double InpPruningBuffer            = 0.05;
 
-input group "=== DCA RECOVERY (0 = UNLIMITED) ==="
-input int    InpDCAMaxLayers     = 0;
-input int    InpDCABaseStepPts   = 450;
-input double InpDCALotMultiplier = 1.0;
-input double InpDCAMaxLot        = 0.10;
+input group "=== SMART DCA RECOVERY (0 = UNLIMITED) ==="
+input int    InpDCAMaxLayers       = 0;
+input int    InpSmartDCAStepPts    = 850;
+input double InpSmartDCAMultiplier = 1.60;
+input double InpSmartDCAMaxLot     = 0.04;
 
 input group "=== HEDGE SHIELD (OFF BY DEFAULT) ==="
 input double InpHedgeTriggerUSD  = 25.0;
@@ -132,6 +141,52 @@ bool            g_market_snapshot_valid = false;
 
 datetime g_last_entry_bar_time       = 0;
 datetime g_last_executed_signal_time = 0;
+
+int g_h1_ema20_handle = INVALID_HANDLE;
+int g_h1_ema50_handle = INVALID_HANDLE;
+int g_h1_atr_handle   = INVALID_HANDLE;
+
+bool IsDirectionAlignedWithH1Trend(
+   const string symbol,
+   const ENUM_TRADE_DIRECTION direction
+)
+{
+   if(!InpUseH1TrendFilter)
+      return true;
+
+   if(g_h1_ema20_handle == INVALID_HANDLE ||
+      g_h1_ema50_handle == INVALID_HANDLE ||
+      g_h1_atr_handle == INVALID_HANDLE)
+      return true;
+
+   double e20[1], e50[1], atr[1];
+   if(CopyBuffer(g_h1_ema20_handle, 0, 1, 1, e20) != 1 ||
+      CopyBuffer(g_h1_ema50_handle, 0, 1, 1, e50) != 1 ||
+      CopyBuffer(g_h1_atr_handle,   0, 1, 1, atr) != 1)
+      return true;
+
+   double h1_close = iClose(symbol, PERIOD_H1, 1);
+   if(h1_close <= 0.0 || e20[0] <= 0.0 || e50[0] <= 0.0 || atr[0] <= 0.0)
+      return true;
+
+   // Strong H1 uptrend: allow BUY freely, block counter-trend SELL.
+   bool strong_h1_bull =
+      (h1_close > e20[0] && e20[0] > e50[0] &&
+       (h1_close - e50[0]) > atr[0] * 0.35);
+
+   // Strong H1 downtrend: allow SELL freely, block counter-trend BUY.
+   bool strong_h1_bear =
+      (h1_close < e20[0] && e20[0] < e50[0] &&
+       (e50[0] - h1_close) > atr[0] * 0.35);
+
+   if(direction == DIRECTION_SELL && strong_h1_bull)
+      return false;
+
+   if(direction == DIRECTION_BUY && strong_h1_bear)
+      return false;
+
+   return true;
+}
 
 //==================================================
 // CONFIGURATION
@@ -336,9 +391,14 @@ bool CanAddSignalToDirectionBasket(
    if(point <= 0.0)
       return true;
 
-   int    same_count     = 0;
-   double same_net       = 0.0;
-   double max_offside_pt = 0.0;
+   ENUM_POSITION_TYPE opp_pos_type =
+      (same_pos_type == POSITION_TYPE_BUY ? POSITION_TYPE_SELL : POSITION_TYPE_BUY);
+
+   int    same_count           = 0;
+   int    opp_count            = 0;
+   double same_net             = 0.0;
+   double opp_net              = 0.0;
+   double nearest_same_dist_pt = 1e9;
 
    int total = g_position_manager.PositionsCount();
    for(int i = 0; i < total; i++)
@@ -347,34 +407,46 @@ bool CanAddSignalToDirectionBasket(
       if(!g_position_manager.GetPosition(i, pos))
          continue;
 
-      if(pos.type != same_pos_type || !CPositionManager::IsCoreRole(pos.role))
+      if(!CPositionManager::IsCoreRole(pos.role))
          continue;
 
-      same_count++;
-      same_net += pos.net_profit;
+      if(pos.type == same_pos_type)
+      {
+         same_count++;
+         same_net += pos.net_profit;
 
-      double diff =
-         (pos.type == POSITION_TYPE_BUY
-          ? (pos.open_price - entry_price)
-          : (entry_price - pos.open_price));
-      if(diff > 0.0)
-         max_offside_pt = MathMax(max_offside_pt, diff / point);
+         double abs_dist_pt = MathAbs(entry_price - pos.open_price) / point;
+         if(abs_dist_pt < nearest_same_dist_pt)
+            nearest_same_dist_pt = abs_dist_pt;
+      }
+      else if(pos.type == opp_pos_type)
+      {
+         opp_count++;
+         opp_net += pos.net_profit;
+      }
    }
 
    if(same_count == 0)
       return true;
 
-   // When same-direction basket is already underwater, delegate additions on
-   // that side to RecoveryManager's progressive ATR-adaptive DCA while the
-   // opposite winning direction scalps freely to clear the outlier!
    if(same_net < -0.50)
-      return false;
+   {
+      // Anti-Deadlock: if BOTH BUY and SELL baskets are simultaneously underwater
+      // (trapped between old far-away legs), allow fresh profit-harvesting entries
+      // ONLY when price is >= 1400 pts away from every existing leg AND within
+      // balance-safe exposure so a single crash can never pile 5+ losing legs!
+      int max_safe_core_legs =
+         MathMax(2, (int)MathFloor(AccountInfoDouble(ACCOUNT_BALANCE) / 600.0));
+      bool both_sides_underwater = (opp_count > 0 && opp_net < -0.50);
+      double escape_dist_pts     = MathMax(1400.0, (double)InpBadPosClearPts);
 
-   if(InpBadPosClearPts > 0 && max_offside_pt >= (double)InpBadPosClearPts * 0.85)
-      return false;
+      if(both_sides_underwater &&
+         same_count < max_safe_core_legs + 1 &&
+         nearest_same_dist_pt >= escape_dist_pts)
+         return true;
 
-   if(same_count >= 4 && same_net < 0.0)
       return false;
+   }
 
    return true;
 }
@@ -771,6 +843,28 @@ bool ExecuteSignal(
    ENUM_POSITION_TYPE same_pos_type =
       (signal.direction == DIRECTION_BUY ? POSITION_TYPE_BUY : POSITION_TYPE_SELL);
 
+   if(InpUseSessionFilter)
+   {
+      MqlDateTime dt;
+      TimeToStruct(TimeCurrent(), dt);
+      bool in_session =
+         (InpSessionStartHour <= InpSessionEndHour
+          ? (dt.hour >= InpSessionStartHour && dt.hour <= InpSessionEndHour)
+          : (dt.hour >= InpSessionStartHour || dt.hour <= InpSessionEndHour));
+
+      if(!in_session)
+      {
+         g_logger.Debug("Trade skipped: outside configured trading session hours.");
+         return false;
+      }
+   }
+
+   if(!IsDirectionAlignedWithH1Trend(symbol, signal.direction))
+   {
+      g_logger.Debug("Trade skipped: counter-trend against strong H1 EMA20/EMA50 stack.");
+      return false;
+   }
+
    if(!CanAddSignalToDirectionBasket(symbol, same_pos_type, entry_price))
    {
       g_logger.Debug("Trade skipped: same-direction basket is underwater; delegating to progressive DCA.");
@@ -814,9 +908,38 @@ bool ExecuteSignal(
       }
    }
 
+   double raw_volume = g_config.initial_lot;
+
+   if(InpUseDynamicLot && InpRiskPerTradePct > 0.0)
+   {
+      double balance = AccountInfoDouble(ACCOUNT_BALANCE);
+      if(balance > 0.0)
+      {
+         if(stop_loss > 0.0)
+         {
+            double sl_dist    = MathAbs(entry_price - stop_loss);
+            double tick_size  = SymbolInfoDouble(symbol, SYMBOL_TRADE_TICK_SIZE);
+            double tick_value = SymbolInfoDouble(symbol, SYMBOL_TRADE_TICK_VALUE);
+            if(sl_dist > 0.0 && tick_size > 0.0 && tick_value > 0.0)
+            {
+               double loss_per_lot = (sl_dist / tick_size) * tick_value;
+               if(loss_per_lot > 0.0)
+                  raw_volume = (balance * (InpRiskPerTradePct / 100.0)) / loss_per_lot;
+            }
+         }
+         else
+         {
+            raw_volume = g_config.initial_lot * (balance / 1000.0);
+         }
+      }
+
+      if(InpMaxLotSize > 0.0 && raw_volume > InpMaxLotSize)
+         raw_volume = InpMaxLotSize;
+   }
+
    double volume = NormalizeTradeVolume(
       symbol,
-      g_config.initial_lot
+      raw_volume
    );
 
    if(volume <= 0.0)
@@ -1045,7 +1168,9 @@ int OnInit()
       InpPoolWarChestUSD,
       InpFastPrunePts,
       InpSniperPoolRatio,
-      InpBadPosClearPts
+      InpBadPosClearPts,
+      InpEnableRecoveryBE,
+      InpRecoveryBEProfitUSD
    ))
    {
       g_logger.Error("Failed to initialize BasketManager.");
@@ -1068,7 +1193,7 @@ int OnInit()
       return INIT_FAILED;
    }
 
-   // Recovery manager (DCA & Hedge).
+   // Recovery manager (Smart DCA & Hedge).
    if(!g_recovery_manager.Init(
       symbol,
       g_config.magic_number,
@@ -1076,9 +1201,9 @@ int OnInit()
       g_config.initial_lot,
       g_config.enable_dca,
       g_config.max_dca_positions,
-      InpDCABaseStepPts,
-      InpDCALotMultiplier,
-      InpDCAMaxLot,
+      InpSmartDCAStepPts,
+      InpSmartDCAMultiplier,
+      InpSmartDCAMaxLot,
       g_config.enable_hedge,
       InpHedgeTriggerUSD,
       InpHedgeReleaseUSD,
@@ -1096,6 +1221,11 @@ int OnInit()
       g_state.SetState(EA_STATE_ERROR);
       return INIT_FAILED;
    }
+
+   // Higher-timeframe (H1) macro trend filter handles.
+   g_h1_ema20_handle = iMA(symbol, PERIOD_H1, 20, 0, MODE_EMA, PRICE_CLOSE);
+   g_h1_ema50_handle = iMA(symbol, PERIOD_H1, 50, 0, MODE_EMA, PRICE_CLOSE);
+   g_h1_atr_handle   = iATR(symbol, PERIOD_H1, 14);
 
    // Trade configuration.
    g_trade.SetExpertMagicNumber(g_config.magic_number);
@@ -1133,6 +1263,10 @@ int OnInit()
 
 void OnDeinit(const int reason)
 {
+   if(g_h1_ema20_handle != INVALID_HANDLE) { IndicatorRelease(g_h1_ema20_handle); g_h1_ema20_handle = INVALID_HANDLE; }
+   if(g_h1_ema50_handle != INVALID_HANDLE) { IndicatorRelease(g_h1_ema50_handle); g_h1_ema50_handle = INVALID_HANDLE; }
+   if(g_h1_atr_handle   != INVALID_HANDLE) { IndicatorRelease(g_h1_atr_handle);   g_h1_atr_handle   = INVALID_HANDLE; }
+
    g_strategy_engine.Reset();
    g_market_analyzer.Release();
 

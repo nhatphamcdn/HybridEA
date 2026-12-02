@@ -164,6 +164,8 @@ private:
    bool m_enable_basket_sl;
    bool m_enable_trailing;
    bool m_enable_pruning;
+   bool   m_enable_recovery_be;
+   double m_recovery_be_profit;
 
    // Peak trackers
    double m_buy_peak_profit;
@@ -256,13 +258,63 @@ private:
       }
    }
 
+   double GetCycleProfit(void) const
+   {
+      double cur_bal = AccountInfoDouble(ACCOUNT_BALANCE);
+      return MathMax(0.0, cur_bal - m_initial_balance);
+   }
+
    double GetAvailableProfitSurplus(void) const
    {
       if(!m_enable_profit_pool)
          return 0.0;
 
       double cur_bal = AccountInfoDouble(ACCOUNT_BALANCE);
-      return MathMax(0.0, cur_bal - m_protected_balance);
+      double floor   = MathMax(m_protected_balance, m_initial_balance);
+      return MathMax(0.0, cur_bal - floor);
+   }
+
+   double GetZombieCleanseBudget(void) const
+   {
+      if(!m_enable_profit_pool)
+         return 0.0;
+
+      // Strictly calculate profit from the CURRENT cycle's Root Balance ("lô mới"):
+      // NEVER spend a single cent of previously locked Root Balance!
+      double cycle_profit = GetCycleProfit();
+      double base_surplus = GetAvailableProfitSurplus();
+
+      if(cycle_profit >= 80.0)
+         return MathMax(base_surplus, cycle_profit * 0.55);
+
+      return base_surplus;
+   }
+
+   void SyncCycleRootOnFlat(void)
+   {
+      if(m_positions == NULL || m_positions.PositionsCount() > 0)
+         return;
+
+      double cur_bal = AccountInfoDouble(ACCOUNT_BALANCE);
+      // Keep a live War-Chest buffer (e.g. $60 at $1k, scaling at 6% of Balance)
+      // ready to snipe fresh -$16 breakouts immediately, while strictly ratcheting
+      // RootBalance & Floor UPWARD so Balance can never sawtooth backward!
+      double war_chest = MathMax(m_profit_pool_reserve * 4.0, cur_bal * 0.06);
+      double lockable_root = cur_bal - war_chest;
+
+      if(lockable_root > m_initial_balance + 0.01)
+      {
+         PrintFormat(
+            "[BasketManager] Cycle flat -> RootBalance ratcheted: %.2f -> %.2f (WarChest=%.2f)",
+            m_initial_balance,
+            lockable_root,
+            cur_bal - lockable_root
+         );
+         m_initial_balance = lockable_root;
+      }
+
+      if(m_protected_balance < m_initial_balance)
+         m_protected_balance = m_initial_balance;
    }
 
    void RatchetCleanBookFloor(void)
@@ -274,9 +326,6 @@ private:
       double deep_loss  = 0.0;
       GetFloatingLossBreakdown(total_loss, deep_loss);
 
-      // When zero losing positions exist, ratchet m_protected_balance up so
-      // at most max(reserve*4, 12% of Balance) stays in active War Chest and
-      // 100% of excess gains lock permanently into Protected Balance!
       if(total_loss <= 0.05)
       {
          double cur_bal = AccountInfoDouble(ACCOUNT_BALANCE);
@@ -284,6 +333,9 @@ private:
          if(cur_bal - m_protected_balance > max_war_chest)
             m_protected_balance = MathMax(m_protected_balance, cur_bal - max_war_chest);
       }
+
+      if(m_protected_balance < m_initial_balance)
+         m_protected_balance = m_initial_balance;
    }
 
    void CreditProfitPool(const double realized_net_profit)
@@ -297,9 +349,9 @@ private:
          return;
       }
 
-      // Permanently lock (1 - m_profit_pool_ratio) of every winning close into
-      // m_protected_balance; the remaining share stays live in AvailableProfitSurplus
-      // (AccountBalance - m_protected_balance) to liquidate heavy losers immediately!
+      // Always permanently lock (1 - m_profit_pool_ratio) (48%) of every winning
+      // close into m_protected_balance above m_initial_balance; the other 52%
+      // builds this cycle's Surplus to optimize & clear bad positions.
       const double lock_ratio  = MathMax(0.10, 1.0 - m_profit_pool_ratio);
       const double locked_gain = realized_net_profit * lock_ratio;
 
@@ -678,6 +730,72 @@ private:
          return false;
 
       const double effective_profit = basket.EffectiveProfit();
+
+      // Smart Recovery Breakeven Exit for multi-leg DCA baskets (count >= 2):
+      // Instead of forcing a 0.03-0.06 lot recovery basket to wait for +$4 to +$7 TP
+      // and risk dropping back underwater, exit cleanly as soon as it recovers!
+      if(m_enable_recovery_be && basket.count >= 2)
+      {
+         const double be_target = MathMax(0.10, m_recovery_be_profit);
+
+         // Deep recovery (3+ legs): immediate clean exit at breakeven+ (after swaps/commissions).
+         if(basket.count >= 3 && effective_profit >= be_target)
+         {
+            if(CloseBasket(basket.direction))
+            {
+               CreditProfitPool(effective_profit);
+               PrintFormat(
+                  "[BasketManager] Recovery BREAKEVEN+ exit | Dir=%s | Legs=%d | Lots=%.2f | Net=+%.2f | Surplus=%.2f",
+                  EnumToString(basket.direction),
+                  basket.count,
+                  basket.total_lots,
+                  effective_profit,
+                  GetAvailableProfitSurplus()
+               );
+            }
+            return true;
+         }
+
+         // 2-leg DCA recovery: arm tight breakeven trailing at +2x be_target (e.g. +$0.50);
+         // if momentum surges -> ride higher; if it stalls -> lock >= +$0.25 and escape clean!
+         const double rec_start = MathMax(0.45, be_target * 2.0);
+         double rec_peak =
+            (basket.direction == POSITION_TYPE_BUY ? m_buy_peak_profit : m_sell_peak_profit);
+
+         if(effective_profit >= rec_start)
+         {
+            if(effective_profit > rec_peak)
+               rec_peak = effective_profit;
+
+            if(basket.direction == POSITION_TYPE_BUY)
+               m_buy_peak_profit = rec_peak;
+            else
+               m_sell_peak_profit = rec_peak;
+         }
+
+         if(rec_peak >= rec_start)
+         {
+            double rec_giveback = MathMin(0.25, rec_peak * 0.35);
+            if(effective_profit <= rec_peak - rec_giveback && effective_profit >= be_target)
+            {
+               if(CloseBasket(basket.direction))
+               {
+                  CreditProfitPool(effective_profit);
+                  PrintFormat(
+                     "[BasketManager] Recovery BE-Trail exit | Dir=%s | Legs=%d | Lots=%.2f | Peak=+%.2f | Locked=+%.2f | Surplus=%.2f",
+                     EnumToString(basket.direction),
+                     basket.count,
+                     basket.total_lots,
+                     rec_peak,
+                     effective_profit,
+                     GetAvailableProfitSurplus()
+                  );
+               }
+               return true;
+            }
+         }
+      }
+
       const double scaled_tp =
          GetScaledTarget(basket.total_lots, m_basket_tp_money);
       const double scaled_start =
@@ -1066,13 +1184,16 @@ private:
       if(loser.net_profit >= 0.0 || loser.volume <= 0.0)
          return false;
 
-      // Always optimize from the outermost/worst tail leg inward so we never
-      // destroy a better inner DCA leg while leaving a worse outlier stranded.
-      if(!IsOutermostLoserOfDirection(loser))
-         return false;
-
       const double offside_pts  = GetPositionOffsidePoints(loser);
       const double min_required = m_pruning_min_profit + m_pruning_buffer;
+
+      // For small/medium dips (< 1400 pts), only prune the outermost tail leg so we
+      // never destroy a good inner DCA leg. For heavy bad positions (>= 1400 pts),
+      // allow ANY affordable heavy loser to be sniped so an unaffordable #1 whale
+      // never blocks newer -$14 heavy losers from being nipped in the bud!
+      if(offside_pts < (double)m_deep_clear_dist_points &&
+         !IsOutermostLoserOfDirection(loser))
+         return false;
 
       // Avoid churning brand-new entries in tiny spread noise.
       if(same_basket_count < 2 && offside_pts < m_pool_prune_min_dist_points)
@@ -1099,7 +1220,15 @@ private:
       const bool is_worst_deep_target =
          (worst_deep_ticket != 0 && loser.ticket == worst_deep_ticket);
 
-      const double surplus = GetAvailableProfitSurplus();
+      const double surplus       = GetAvailableProfitSurplus();
+      const double zombie_budget = GetZombieCleanseBudget();
+
+      const bool is_heavy_deep =
+         (offside_pts >= (double)m_deep_clear_dist_points && loser_age_sec >= 120);
+
+      const bool is_stale_zombie =
+         (offside_pts >= MathMax(3000.0, (double)m_deep_clear_dist_points * 2.0) &&
+          loser_age_sec >= 86400);
 
       const bool can_use_surplus =
          (m_enable_profit_pool &&
@@ -1108,24 +1237,21 @@ private:
           offside_pts >= (double)m_pool_prune_min_dist_points &&
           (max_winners_pnl > 0.0 || loser_age_sec >= 1200));
 
-      // Realized-Profit Surplus budget:
-      // 1. Worst heavy loser (>=1400 pts, >=2m) -> 100% of surplus + all open winners.
-      // 2. While a heavy loser waits, the other side's outermost loser may use up to
-      //    20% of surplus so new breakouts get nipped early instead of snowballing.
-      // 3. No heavy loser on the book -> normal dips use the full surplus.
+      // Realized-Profit Surplus & Cycle Zombie Cleanse budget:
+      // Normal pullbacks (< m_deep_clear_dist_points) NEVER waste Surplus — they
+      // either recover via Smart DCA + Recovery BE-Trail or prune for $0 pool cost
+      // using open winners! 100% of Surplus is reserved to snipe real breakouts
+      // (>= m_deep_clear_dist_points, e.g. 2200 pts) before they ever reach -$80+!
       double allowed_pool = 0.0;
 
-      if(m_enable_profit_pool && surplus > 0.0)
+      if(m_enable_profit_pool && is_heavy_deep)
       {
-         if(is_worst_deep_target && loser_age_sec >= 120)
-            allowed_pool = surplus;
-         else if(worst_deep_ticket != 0)
-         {
-            if(can_use_surplus || (offside_pts >= (double)m_deep_clear_dist_points && loser_age_sec >= 120))
-               allowed_pool = surplus * 0.20;
-         }
-         else if(can_use_surplus)
-            allowed_pool = surplus;
+         if(is_worst_deep_target)
+            allowed_pool = (is_stale_zombie ? zombie_budget : surplus);
+         else if(is_stale_zombie)
+            allowed_pool = zombie_budget;
+         else
+            allowed_pool = surplus * 0.50;
       }
 
       const double max_budget = max_winners_pnl + allowed_pool;
@@ -1392,10 +1518,12 @@ public:
       m_breakeven_hours = 0;
       m_max_hold_hours  = 0;
 
-      m_enable_basket_tp = true;
-      m_enable_basket_sl = false;
-      m_enable_trailing  = true;
-      m_enable_pruning   = true;
+      m_enable_basket_tp   = true;
+      m_enable_basket_sl   = false;
+      m_enable_trailing    = true;
+      m_enable_pruning     = true;
+      m_enable_recovery_be = true;
+      m_recovery_be_profit = 0.25;
 
       m_buy_peak_profit   = 0.0;
       m_sell_peak_profit  = 0.0;
@@ -1433,7 +1561,9 @@ public:
              const double profit_pool_reserve = 15.00,
              const int pool_prune_min_dist_points = 500,
              const double deep_pool_ratio = 0.24,
-             const int deep_clear_dist_points = 1400)
+             const int deep_clear_dist_points = 1400,
+             const bool enable_recovery_be = true,
+             const double recovery_be_profit = 0.25)
    {
       if(symbol == "" ||
          base_lot <= 0.0 ||
@@ -1453,7 +1583,8 @@ public:
          profit_pool_ratio + deep_pool_ratio > 0.95 ||
          profit_pool_reserve < 0.0 ||
          pool_prune_min_dist_points < 0 ||
-         deep_clear_dist_points < pool_prune_min_dist_points)
+         deep_clear_dist_points < pool_prune_min_dist_points ||
+         recovery_be_profit < 0.0)
       {
          Print("[BasketManager] Invalid initialization parameters.");
          return false;
@@ -1495,10 +1626,12 @@ public:
       m_breakeven_hours = breakeven_hours;
       m_max_hold_hours  = max_hold_hours;
 
-      m_enable_basket_tp = enable_basket_tp;
-      m_enable_basket_sl = enable_basket_sl;
-      m_enable_trailing  = enable_trailing;
-      m_enable_pruning   = enable_pruning;
+      m_enable_basket_tp   = enable_basket_tp;
+      m_enable_basket_sl   = enable_basket_sl;
+      m_enable_trailing    = enable_trailing;
+      m_enable_pruning     = enable_pruning;
+      m_enable_recovery_be = enable_recovery_be;
+      m_recovery_be_profit = recovery_be_profit;
 
       m_trade.SetExpertMagicNumber(m_magic);
       m_trade.SetDeviationInPoints(deviation_points);
@@ -1545,6 +1678,47 @@ public:
       return BuildBasket(POSITION_TYPE_SELL, basket);
    }
 
+   bool ManageCycleProfitFlush(void)
+   {
+      if(!m_enable_pruning || m_positions == NULL || m_positions.PositionsCount() == 0)
+         return false;
+
+      double total_loss = 0.0;
+      double deep_loss  = 0.0;
+      GetFloatingLossBreakdown(total_loss, deep_loss);
+
+      // Only trigger full-cycle flush when at least one heavy losing position exists
+      // AND total account Equity is already solidly above m_initial_balance (Cycle Root)
+      // so closing EVERY open position banks a guaranteed net profit and starts a fresh cycle!
+      if(deep_loss <= 0.0)
+         return false;
+
+      const double target_net_gain = MathMax(5.0, m_basket_tp_money * 2.5);
+      const double cur_equity      = AccountInfoDouble(ACCOUNT_EQUITY);
+
+      if(cur_equity < m_initial_balance + target_net_gain)
+         return false;
+
+      bool ok_buy  = CloseBasket(POSITION_TYPE_BUY);
+      bool ok_sell = CloseBasket(POSITION_TYPE_SELL);
+
+      if(ok_buy || ok_sell)
+      {
+         double new_bal = AccountInfoDouble(ACCOUNT_BALANCE);
+         PrintFormat(
+            "[BasketManager] FULL CYCLE PROFIT FLUSH | OldRoot=%.2f -> NewBalance=%.2f (+%.2f net) | ClearedDeepLoss=-%.2f",
+            m_initial_balance,
+            new_bal,
+            new_bal - m_initial_balance,
+            deep_loss
+         );
+         SyncCycleRootOnFlat();
+         return true;
+      }
+
+      return false;
+   }
+
    void Update(void)
    {
       if(!m_initialized || m_positions == NULL)
@@ -1560,6 +1734,14 @@ public:
       SyncDirectionTracking(sell_basket);
 
       if(buy_basket.count == 0 && sell_basket.count == 0)
+      {
+         SyncCycleRootOnFlat();
+         return;
+      }
+
+      // 0. Full-Cycle Profit Flush: if carrying heavy loser(s) yet Equity > CycleRoot + Target,
+      // close all positions in net profit, wipe the slate clean, and lock the new Root Balance!
+      if(ManageCycleProfitFlush())
          return;
 
       if(SyncBasketOrders(buy_basket))
@@ -1591,18 +1773,26 @@ public:
       if(sell_closed)
          BuildBasket(POSITION_TYPE_SELL, sell_basket);
 
-      // 3. Dual-Pool Smart Pruning & Deep Bad-Position Clearing.
+      if(buy_basket.count == 0 && sell_basket.count == 0)
+      {
+         SyncCycleRootOnFlat();
+         return;
+      }
+
+      // 3. Smart Pruning & Cycle-Profit Bad-Position Clearing.
       if(ManageSmartPruning(buy_basket, sell_basket))
       {
          BuildBasket(POSITION_TYPE_BUY, buy_basket);
          BuildBasket(POSITION_TYPE_SELL, sell_basket);
          SyncDirectionTracking(buy_basket);
          SyncDirectionTracking(sell_basket);
+         if(buy_basket.count == 0 && sell_basket.count == 0)
+            SyncCycleRootOnFlat();
          return;
       }
 
       // 4. Sub-Basket Winner Harvesting: trail & bank lower DCA/signal winners
-      // into Fast & Deep Profit Pools when an outlier leg holds basket negative.
+      // into Cycle Profit Surplus when an outlier leg holds basket negative.
       if(!buy_closed && ManageWinnerHarvest(buy_basket))
       {
          BuildBasket(POSITION_TYPE_BUY, buy_basket);
@@ -1619,7 +1809,8 @@ public:
    void Release(void)
    {
       PrintFormat(
-         "[BasketManager] Released | Pool Credited=+%.2f | Pool Spent=%.2f | Surplus=%.2f | Floor=%.2f",
+         "[BasketManager] Released | RootBalance=%.2f | Pool Credited=+%.2f | Pool Spent=%.2f | Surplus=%.2f | Floor=%.2f",
+         m_initial_balance,
          m_total_pool_credited,
          m_total_pool_spent,
          GetAvailableProfitSurplus(),

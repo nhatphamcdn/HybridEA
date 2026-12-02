@@ -262,7 +262,11 @@ public:
       if(StringFind(comment, "SIDEWAY") >= 0)
          return POSITION_ROLE_SIDEWAY;
 
-      return POSITION_ROLE_UNKNOWN;
+      // MT5 overwrites/clears POSITION_COMMENT (e.g. "from #854") after
+      // PositionClosePartial(). Since Refresh() already filters by m_symbol
+      // and m_magic_number, any remaining position belongs to our EA and
+      // must remain a managed Core position (never an invisible ghost!).
+      return POSITION_ROLE_DCA;
    }
 
    CPositionManager(void)
