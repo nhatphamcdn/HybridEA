@@ -9,6 +9,7 @@
 !/Experts/
 /Experts/*
 !/Experts/HybridEA.mq5
+!/Experts/HybridRangeFiboEA.mq5
 
 # Track HybridEA Include modules
 !/Include/
