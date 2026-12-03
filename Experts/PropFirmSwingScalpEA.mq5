@@ -27,14 +27,15 @@ input int    InpMaxTradesPerDay      = 0;           // 0 = Khong gioi han so len
 input int    InpCooldownBars         = 4;           // Nghi toi thieu 4 nen EntryTF sau khi dong lenh
 
 input group "=== PROP-FIRM PASS RULES ($10,000 | DAILY P&L LOCK) ==="
-input double InpRiskPerTradePct      = 1.25;        // 1.25% rui ro / lenh ($125/lenh -> du suc go trong ngay duoi -3.2% risk)
+input double InpRiskPerTradePct      = 1.00;        // 1.0% rui ro / lenh ($100/lenh -> can bang giua toc do pass Quy & song sot 2-3 nam)
 input bool   InpUseFixedInitialRisk  = true;        // Tinh lot theo von goc ban dau (chuan thi Quy, khong phong to lot)
+input bool   InpUseAntiBlowupScaling = true;        // Tu dong giam 50% risk khi DD >= 3% & con 30% khi DD >= 5% (CHONG CHAY QUY!)
 input int    InpConsecLossReduceAt   = 0;           // Tuy chon giam lot sau N lenh thua lien tiep (0 = tat)
 input double InpConsecLossRiskMult   = 0.50;        // He so giam rui ro khi bat InpConsecLossReduceAt
 input double InpMaxLotSize           = 10.00;       // Tran lot toi da
-input double InpDailyLossLimitPct    = 3.20;        // Ngung mo lenh moi khi lo ngay >= 3.2% (cat khan cap o 4.2% < 5% Quy)
+input double InpDailyLossLimitPct    = 3.00;        // Ngung mo lenh moi khi lo ngay >= 3.0% (cat khan cap o 4.2% < 5% Quy)
 input double InpMonthlyLossLimitPct  = 4.50;        // Ngung mo lenh moi khi lo thang >= 4.5% (an toan tuyet doi duoi 10% Quy)
-input double InpMaxTotalDDPct        = 8.00;        // Khoa tong Static DD o 8.0% (duoi luat 10% cua Quy)
+input double InpMaxTotalDDPct        = 8.50;        // Khoa tong Static DD o 8.5% (duoi luat 10% cua Quy)
 input double InpDailyProfitTargetPct = 2.00;        // Dat +2.0% ngay -> khoa lai & nghi het ngay!
 input double InpMaxSpreadATRFrac     = 0.25;        // Chan vao lenh khi Spread > 25% ATR
 
@@ -186,9 +187,22 @@ double CalculateRiskLot(const double sl_distance)
    if(bal <= 0.0 || sl_distance <= 0.0 || tick_size <= 0.0 || tick_value <= 0.0)
       return SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
 
-   // Institutional Consecutive-Loss Risk Scaling:
-   // Cut risk by 50% after 2 consecutive losses, 35% after 3+ consecutive losses!
    double eff_risk_pct = InpRiskPerTradePct;
+
+   // 1. Institutional Anti-Blowup Scaling below Initial Balance:
+   //    -3.0% below initial -> 50% risk | -5.0% below initial -> 30% risk
+   //    Prevents ever hitting -8% / -10% Prop-Firm failure during multi-year cold streaks!
+   if(InpUseAntiBlowupScaling && g_peak_equity > 0.0)
+   {
+      double cur_eq       = AccountInfoDouble(ACCOUNT_EQUITY);
+      double static_dd_pc = ((g_peak_equity - cur_eq) / g_peak_equity) * 100.0;
+      if(static_dd_pc >= 5.0)
+         eff_risk_pct *= 0.30;
+      else if(static_dd_pc >= 3.0)
+         eff_risk_pct *= 0.50;
+   }
+
+   // 2. Optional Consecutive-Loss Risk Scaling
    if(InpConsecLossReduceAt > 0 && g_consec_losses >= InpConsecLossReduceAt)
    {
       double mult = (g_consec_losses >= InpConsecLossReduceAt + 1 ? MathMin(0.35, InpConsecLossRiskMult) : InpConsecLossRiskMult);
